@@ -33,6 +33,58 @@ func TestAutomaticNames(t *testing.T) {
 	}
 }
 
+func TestLocalIdentitiesAndAliasDisplay(t *testing.T) {
+	sameIP := []netip.Addr{netip.MustParseAddr("100.70.1.1")}
+	peer := func(name, ip string) *ipnstate.PeerStatus {
+		return &ipnstate.PeerStatus{DNSName: name + ".team.ts.net.", TailscaleIPs: []netip.Addr{netip.MustParseAddr(ip)}}
+	}
+	self := peer("local", "100.70.1.1")
+	self.ID = "official"
+	otherLocal := peer("local-profile", "100.70.1.2")
+	otherLocal.ID = "second"
+	remote := peer("local", "100.70.1.1")
+	remote.ID = "different-node"
+	added := ipnstate.Status{
+		BackendState: "Running",
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+			key.NewNode().Public(): self,
+			key.NewNode().Public(): otherLocal,
+			key.NewNode().Public(): peer("laptop", "100.70.1.3"),
+		},
+	}
+	second := ipnstate.Status{BackendState: "Running", Self: otherLocal,
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{key.NewNode().Public(): remote},
+	}
+	m := &Manager{
+		profiles: []Profile{{ID: "a", Port: 1055}, {ID: "b", Port: 1056}},
+		nodes: map[string]*node{
+			"a": {client: &local.Client{Transport: fakeStatus(added)}},
+			"b": {client: &local.Client{Transport: fakeStatus(second)}},
+		},
+	}
+	m.system.Transport = fakeStatus(ipnstate.Status{BackendState: "Running", Self: self, TailscaleIPs: sameIP})
+	nets := m.networks()
+	targets := routeTargets(nets, true)
+	if len(targets) != 2 || targets[0].Name != "laptop" || targets[1].Host != "100.70.1.1" || targets[1].Port != 1056 {
+		t.Fatalf("wrong automatic scope: %+v", targets)
+	}
+	for _, d := range nets[1].Devices {
+		if d.Local != (d.Name != "laptop") {
+			t.Fatal(d)
+		}
+	}
+	if nets[2].Devices[0].Local {
+		t.Fatal("matched a different node by address or name")
+	}
+	m.session = &routeSession{desired: targets, results: map[routing.Target]routing.Report{
+		targets[0]: {Target: targets[0], Alias: "laptop-1055", IP: "198.19.1.2"},
+	}}
+	links := m.withLinks(nets)[1].Links
+	if len(links) != 1 || links[0].Name != "laptop-1055" || links[0].Host != "100.70.1.3" || links[0].Status != "active" {
+		t.Fatal(links)
+	}
+}
+
 func TestAutomaticDiscovery(t *testing.T) {
 	dir := t.TempDir()
 	var starts atomic.Int32

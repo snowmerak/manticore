@@ -22,6 +22,7 @@ import (
 	"github.com/snowmerak/manticore/internal/routing"
 	"tailscale.com/client/local"
 	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/tailcfg"
 	"tailscale.com/tsnet"
 )
 
@@ -38,6 +39,8 @@ type Profile struct {
 type Device struct {
 	Name, DNS, IP, OS string
 	Online            bool
+	Local             bool
+	nodeID            tailcfg.StableNodeID
 }
 
 type Network struct {
@@ -46,6 +49,7 @@ type Network struct {
 	CanLogin                       bool
 	Devices                        []Device
 	Links                          []Link
+	selfID                         tailcfg.StableNodeID
 }
 
 type Manager struct {
@@ -258,6 +262,9 @@ func snapshot(p Profile, s *ipnstate.Status) Network {
 	if len(s.TailscaleIPs) > 0 {
 		v.SelfIP = s.TailscaleIPs[0].String()
 	}
+	if s.Self != nil {
+		v.selfID = s.Self.ID
+	}
 	if s.BackendState != "Running" {
 		return v
 	}
@@ -274,7 +281,9 @@ func snapshot(p Profile, s *ipnstate.Status) Network {
 		if name == "" {
 			name = ip
 		}
-		v.Devices = append(v.Devices, Device{name, dns, ip, peer.OS, peer.Online})
+		v.Devices = append(v.Devices, Device{
+			Name: name, DNS: dns, IP: ip, OS: peer.OS, Online: peer.Online, nodeID: peer.ID,
+		})
 	}
 	slices.SortFunc(v.Devices, func(a, b Device) int {
 		if a.Online != b.Online {
@@ -320,6 +329,19 @@ func (m *Manager) networks() []Network {
 		})
 	}
 	wg.Wait()
+	// The official client and other tsnet profiles on this computer can
+	// appear as peers. Names and IPs alone can overlap across tailnets.
+	localIDs := make(map[tailcfg.StableNodeID]bool)
+	for _, n := range result {
+		if n.selfID != "" {
+			localIDs[n.selfID] = true
+		}
+	}
+	for _, n := range result {
+		for i := range n.Devices {
+			n.Devices[i].Local = localIDs[n.Devices[i].nodeID]
+		}
+	}
 	return result
 }
 

@@ -18,6 +18,7 @@ type Target struct {
 }
 type Report struct {
 	Target
+	Alias       string // effective short name when the requested name is already taken
 	IP, Problem string
 }
 type event struct {

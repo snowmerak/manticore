@@ -87,13 +87,12 @@
   let current = $derived(nets.find((n) => n.ID === page))
   const routeFor = (n, name) => n?.Links?.find((l) => l.Name === name?.toLowerCase())
   const autoLink = (d) => d.n.Links?.find((link) => link.Host === d.IP)
-  let autoLinks = $derived(nets.flatMap((n) => n.Links || []))
+  let eligible = $derived(devices.filter((d) => d.n.ID !== system && running(d.n) && !d.Local))
+  let autoLinks = $derived(eligible.map(autoLink).filter(Boolean))
   let activeCount = $derived(autoLinks.filter((l) => l.Status === 'active').length)
   let problems = $derived(autoLinks.filter((l) => l.Status === 'failed'))
   let manualCount = $derived(nets.reduce((sum, n) => sum + (n.Routes?.length ?? 0), 0))
-  let available = $derived(
-    nets.filter((n) => n.ID !== system && running(n)).reduce((sum, n) => sum + (n.Devices?.length ?? 0), 0),
-  )
+  let available = $derived(eligible.length)
   let selectedRoute = $derived(
     routeFor(
       nets.find((n) => n.ID === selected?.n.ID),
@@ -407,8 +406,8 @@
         <strong>전체 기기 자동 라우팅</strong>
         <em>
           {available
-            ? '추가 Tailnet 기기 ' + available + '대 중 ' + activeCount + '대 적용'
-            : '추가 Tailnet의 기기를 기다리고 있어요.'}
+            ? '자동 라우팅 대상 ' + available + '대 중 ' + activeCount + '대 적용'
+            : '자동 라우팅 대상 기기가 없습니다.'}
         </em>
         {#if problems.length}<em class="warn">{problems.length}대 확인 필요 · {problems[0].Problem}</em>{/if}
       </div>
@@ -464,7 +463,8 @@
           <div class="machine"><d.Icon /></div>
           <div class="shrink" title={d.DNS || d.Name}>
             {d.Name}<em>
-              {d.OS || '기타'}{#if always && autoLink(d) && autoLink(d).Name !== d.Name.toLowerCase()}
+              {d.OS || '기타'}{#if d.Local}
+                · 이 PC{:else if always && autoLink(d) && autoLink(d).Name !== d.Name.toLowerCase()}
                 · {autoLink(d).Name}{/if}
             </em>
           </div>
@@ -479,7 +479,7 @@
           <i class={[{ live: d.Online }]}></i>{d.Online ? '온라인' : '오프라인'}
         </div>
         <div class="shortcuts">
-          {#if d.n.ID !== system && always}
+          {#if d.n.ID !== system && always && !d.Local}
             <button
               class={{ routed: autoLink(d)?.Status === 'active', warn: autoLink(d)?.Status === 'failed' }}
               title={autoLink(d) ? autoLink(d).Name + ' · ' + routeText(autoLink(d)) : '자동 라우팅 대기 중'}
@@ -487,7 +487,7 @@
             >
               <Route />
             </button>
-          {:else if d.n.ID !== system && d.DNS}
+          {:else if d.n.ID !== system && !always && d.DNS}
             <button
               class={{ routed: !!routeFor(d.n, d.Name) }}
               title={routeFor(d.n, d.Name) ? '상시 라우팅 해제' : '상시 라우팅'}
@@ -594,7 +594,7 @@
             <span></span>
           </button>
         </div>
-        <p>추가 Tailnet의 모든 기기에 적용합니다. 트레이에서도 5초마다 새 기기와 삭제된 기기를 확인합니다.</p>
+        <p>이 PC를 제외한 추가 Tailnet의 기기에 적용합니다. 트레이에서도 5초마다 기기 목록을 확인합니다.</p>
       </div>
       <div class="scope">
         <div>

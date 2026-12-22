@@ -3,7 +3,7 @@ param(
     [switch]$Installer,
     [ValidateSet('amd64', 'arm64')][string]$Architecture = (go env GOHOSTARCH),
     [ValidatePattern('^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$')]
-    [string]$Version = '0.4.1'
+    [string]$Version = '0.4.2'
 )
 $ErrorActionPreference = 'Stop'
 function Invoke-BuildStep {

@@ -100,6 +100,9 @@ func routeTargets(nets []Network, auto bool) []routing.Target {
 			continue
 		}
 		for _, d := range n.Devices {
+			if d.Local {
+				continue
+			}
 			name := strings.ToLower(d.Name)
 			if !routing.ValidName(name) {
 				name = fmt.Sprintf("node-%08x", crc32.ChecksumIEEE([]byte(d.IP)))
@@ -119,10 +122,9 @@ func routeTargets(nets []Network, auto bool) []routing.Target {
 	for i, item := range list {
 		name := item.Name
 		if counts[name] > 1 || used[name] {
-			base := strings.TrimRight(name[:min(len(name), 48)], "-")
-			name = fmt.Sprintf("%s-%d", base, item.Port)
+			name = routing.Alias(item.Name, item.Port, 1)
 			for suffix := 2; used[name] || counts[name] > 0; suffix++ {
-				name = fmt.Sprintf("%s-%d-%d", base, item.Port, suffix)
+				name = routing.Alias(item.Name, item.Port, suffix)
 			}
 		}
 		used[name] = true
@@ -246,6 +248,9 @@ func (m *Manager) withLinks(nets []Network) []Network {
 				link.Status = "failed"
 				link.Problem = s.problem
 			} else if r, ok := s.results[item]; ok {
+				if r.Alias != "" {
+					link.Name = r.Alias
+				}
 				link.IP, link.Problem = r.IP, r.Problem
 				link.Status = "active"
 				if r.Problem != "" {

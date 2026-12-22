@@ -11,6 +11,16 @@ import (
 )
 
 var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+var errNameTaken = errors.New("이름을 시스템에서 이미 사용하고 있습니다")
+
+// Alias leaves room for the profile port and collision suffix in a DNS label.
+func Alias(name string, port, suffix int) string {
+	base := strings.TrimRight(name[:min(len(name), 48)], "-")
+	if suffix <= 1 {
+		return fmt.Sprintf("%s-%d", base, port)
+	}
+	return fmt.Sprintf("%s-%d-%d", base, port, suffix)
+}
 
 func ValidName(name string) bool {
 	switch name {
@@ -43,7 +53,7 @@ func editHosts(data []byte, name string, ip netip.Addr, add bool) ([]byte, error
 			words := strings.Fields(fields)
 			for i, word := range words {
 				if i > 0 && strings.EqualFold(strings.TrimSuffix(word, "."), name) {
-					return nil, fmt.Errorf("hosts에 %s 이름이 이미 등록되어 있습니다", name)
+					return nil, fmt.Errorf("%s %w", name, errNameTaken)
 				}
 			}
 		}

@@ -60,7 +60,8 @@ Routing is off by default. You can choose individual devices or turn on automati
 - **Individual devices** — Click the route icon beside SSH and choose **라우팅 켜기** (Enable routing).
 - **Automatic routing** — Open **설정** (Settings), enable **상시 라우팅 항상 켜기** (Always route), and choose **저장** (Save). Manticore checks connected profiles every five seconds, including while hidden in the tray. It adds new peers and removes routes for peers that disappear. A listed offline device can have a route, but its services are reachable only when it is online.
 - **Turn automatic routing off** — Disable the switch and save. Manticore restores your previous individual selections. Choose **해제** (Remove) to clear a manual route.
-- **Name conflicts** — If two tailnets contain the same short name, automatic routing uses an alias such as `macstudio-1055`. Click a blue route icon to copy the active name. Existing OS names and conflicting routes can prevent activation.
+- **This computer** — Manticore compares Tailscale node IDs across the official client and local profiles. Recognized local nodes stay visible as **이 PC** (This PC) and are excluded from automatic routing and its device count. A shared name or IP alone does not identify this computer.
+- **Name conflicts** — Automatic routing keeps available short names. If a name is already used by another tailnet, LAN DNS or the hosts file, Manticore tries an alias using the profile port, such as `laptop-1055`, then `laptop-1055-2`. The original name still reaches its existing destination. Search for the alias or click the blue route icon to copy it. Manual routes keep the exact name you selected. Unresolved DNS errors, exhausted aliases and conflicting IP routes can still prevent activation.
 
 Approve the routing helper when prompted. One helper serves all devices in a session. If you cancel, choose **다시 시도** (Retry) to request approval again. A new session may require another approval.
 

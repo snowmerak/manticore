@@ -26,14 +26,20 @@ func conflicts(routes []netip.Prefix, ip netip.Addr) bool {
 
 type installed struct {
 	target Target
+	name   string
 	ip     netip.Addr
 	cancel context.CancelFunc
 }
+type routeDevice interface {
+	add(netip.Addr) error
+	remove(netip.Addr) error
+}
+
 type table struct {
 	path   string
-	dev    device
+	dev    routeDevice
 	net    *network
-	active map[string]installed
+	active map[string]installed // indexed by the original request name
 }
 
 func (t *table) remove(name string) error {
@@ -41,7 +47,7 @@ func (t *table) remove(name string) error {
 	item.cancel()
 	t.net.removeAddress(item.ip)
 	delete(t.active, name)
-	err := updateHosts(t.path, name, item.ip, false)
+	err := updateHosts(t.path, item.name, item.ip, false)
 	return errors.Join(err, t.dev.remove(item.ip))
 }
 
@@ -56,13 +62,12 @@ func checkName(ctx context.Context, name string) error {
 			return fmt.Errorf("이름 충돌 확인 실패: %w", err)
 		}
 	} else if len(ips) > 0 && (len(ips) != 1 || ips[0].Unmap() != ip) {
-		return fmt.Errorf("%s 이름을 시스템에서 이미 사용하고 있습니다", name)
+		return fmt.Errorf("%s %w", name, errNameTaken)
 	}
 	return ctx.Err()
 }
 
-func (t *table) install(ctx context.Context, item Target, ip netip.Addr) error {
-
+func (t *table) install(ctx context.Context, item Target, name string, ip netip.Addr) error {
 	if err := t.dev.add(ip); err != nil {
 		return err
 	}
@@ -70,14 +75,14 @@ func (t *table) install(ctx context.Context, item Target, ip netip.Addr) error {
 		_ = t.dev.remove(ip)
 		return err
 	}
-	if err := updateHosts(t.path, item.Name, ip, true); err != nil {
+	if err := updateHosts(t.path, name, ip, true); err != nil {
 		t.net.removeAddress(ip)
 		_ = t.dev.remove(ip)
 		return err
 	}
 	child, cancel := context.WithCancel(ctx)
 	t.net.bind(child, ip, item.Host, socksEndpoint(net.JoinHostPort("127.0.0.1", strconv.Itoa(item.Port))))
-	t.active[item.Name] = installed{item, ip, cancel}
+	t.active[item.Name] = installed{item, name, ip, cancel}
 	return nil
 }
 
@@ -92,10 +97,44 @@ func validTarget(item Target) bool {
 	return err == nil && ip.Zone() == "" && (netip.MustParsePrefix("100.64.0.0/10").Contains(ip) || netip.MustParsePrefix("fd7a:115c:a1e0::/48").Contains(ip))
 }
 
-// Reconcile complete snapshots. Existing working connections are left alone.
+// Automatic targets use an overlay IP, so changing the local alias never
+// changes the destination. Manual targets retain their exact requested name.
+type namePool struct {
+	reserved sync.Map
+	check    func(context.Context, string) error
+}
+
+func (p *namePool) fallback(ctx context.Context, r *Report, err error) error {
+	if r.Host == r.Name || !errors.Is(err, errNameTaken) {
+		return err
+	}
+	// Skip names reserved by other peers without spending a DNS lookup.
+	// Bound the number of actual queries even on wildcard DNS networks.
+	for suffix, probes := 1, 0; probes < 8; suffix++ {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		name := Alias(r.Name, r.Port, suffix)
+		if _, taken := p.reserved.LoadOrStore(name, true); taken {
+			continue
+		}
+		probes++
+		err = p.check(ctx, name)
+		if err == nil {
+			r.Alias = name
+			return nil
+		}
+		if !errors.Is(err, errNameTaken) {
+			return err
+		}
+	}
+	return fmt.Errorf("%s에 사용할 수 있는 별칭이 없습니다", r.Name)
+}
+
 // DNS checks run in parallel, while route and hosts writes are serialized.
-func (t *table) apply(ctx context.Context, targets []Target) ([]Report, error) {
+func (t *table) apply(ctx context.Context, targets []Target, check func(context.Context, string) error, prefixes func() ([]netip.Prefix, error)) ([]Report, error) {
 	want := make(map[string]Target, len(targets))
+	pool := namePool{check: check}
 	for _, item := range targets {
 		if !validTarget(item) {
 			continue
@@ -104,12 +143,16 @@ func (t *table) apply(ctx context.Context, targets []Target) ([]Report, error) {
 			return nil, errors.New("중복된 라우팅 요청")
 		}
 		want[item.Name] = item
+		pool.reserved.Store(item.Name, true)
 	}
 	for name, old := range t.active {
-		if want[name] != old.target {
+		// A newly discovered real name takes precedence over an alias.
+		if want[name] != old.target || (old.name != name && want[old.name].Name != "") {
 			if err := t.remove(name); err != nil {
 				return nil, err
 			}
+		} else {
+			pool.reserved.Store(old.name, true)
 		}
 	}
 	reports := make([]Report, len(targets))
@@ -122,6 +165,9 @@ func (t *table) apply(ctx context.Context, targets []Target) ([]Report, error) {
 			continue
 		}
 		if prev, ok := t.active[item.Name]; ok {
+			if prev.name != item.Name {
+				reports[i].Alias = prev.name
+			}
 			reports[i].IP = prev.ip.String()
 			continue
 		}
@@ -131,7 +177,7 @@ func (t *table) apply(ctx context.Context, targets []Target) ([]Report, error) {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			if err := checkName(ctx, item.Name); err != nil {
+			if err := pool.fallback(ctx, &reports[i], check(ctx, item.Name)); err != nil {
 				reports[i].Problem = err.Error()
 			}
 		})
@@ -140,7 +186,7 @@ func (t *table) apply(ctx context.Context, targets []Target) ([]Report, error) {
 	if ctx.Err() != nil {
 		return nil, nil
 	}
-	routes, err := routePrefixes()
+	routes, err := prefixes()
 	if err != nil {
 		return nil, err
 	}
@@ -155,20 +201,34 @@ func (t *table) apply(ctx context.Context, targets []Target) ([]Report, error) {
 		if r.IP != "" || r.Problem != "" {
 			continue
 		}
-		_, ip := addresses(r.Name)
-		for used[ip] {
-			ip = ip.Next()
+		for attempt := 0; ; attempt++ {
+			name := reports[i].Alias
+			if name == "" {
+				name = r.Name
+			}
+			_, ip := addresses(name)
+			for used[ip] {
+				ip = ip.Next()
+			}
+			if !netip.MustParsePrefix("198.19.0.0/16").Contains(ip) || conflicts(routes, ip) {
+				reports[i].Problem = "가상 IP가 기존 경로와 겹칩니다"
+				break
+			}
+			if err := t.install(ctx, r.Target, name, ip); err != nil {
+				// Another program may claim a hosts entry between lookup and write.
+				if attempt < 8 && errors.Is(err, errNameTaken) {
+					err = pool.fallback(ctx, &reports[i], err)
+					if err == nil {
+						continue
+					}
+				}
+				reports[i].Problem = err.Error()
+				break
+			}
+			used[ip] = true
+			reports[i].IP = ip.String()
+			break
 		}
-		if !netip.MustParsePrefix("198.19.0.0/16").Contains(ip) || conflicts(routes, ip) {
-			reports[i].Problem = "가상 IP가 기존 경로와 겹칩니다"
-			continue
-		}
-		if err := t.install(ctx, r.Target, ip); err != nil {
-			reports[i].Problem = err.Error()
-			continue
-		}
-		used[ip] = true
-		reports[i].IP = ip.String()
 	}
 	return reports, nil
 }
@@ -197,7 +257,7 @@ func routeLoop(ctx context.Context, updates <-chan []Target, report func([]Repor
 		case <-ctx.Done():
 			return nil
 		case next := <-updates:
-			reports, err := t.apply(ctx, next)
+			reports, err := t.apply(ctx, next, checkName, routePrefixes)
 			if err != nil {
 				return err
 			}
