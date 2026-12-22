@@ -13,7 +13,7 @@ Choose `amd64` for Intel and AMD x64 machines or `arm64` for 64-bit ARM machines
 | Platform | Release asset | Requirements |
 | --- | --- | --- |
 | Windows | `Manticore-VERSION-windows-ARCH-setup.exe` | WebView2 Runtime and permission to install under Program Files |
-| Debian / Ubuntu | `manticore_VERSION_linux_ARCH.deb` | GTK 4 and WebKitGTK 6.0, available on Debian 13 and Ubuntu 24.04 |
+| Debian / Ubuntu | `manticore_VERSION_linux_ARCH.deb` | GTK 4, WebKitGTK 6.0 and a Secret Service keyring, available on Debian 13 and Ubuntu 24.04 |
 
 **Windows** — Run the installer for your architecture, then launch Manticore from the Start menu. The installer includes the matching [Wintun](https://www.wintun.net/) 0.14.1 DLL and its license. The build verifies the official archive and the routing helper verifies the bundled DLL. The app and installer are unsigned.
 
@@ -78,6 +78,17 @@ The service must listen on an address reachable through Tailscale. Check tailnet
 - Hosts entries affect all users on the machine. The SOCKS5 listeners bind to `127.0.0.1` without authentication. Other local users and processes can use them. Enable automatic routing only for trusted tailnets on a trusted computer.
 - Closing the window hides it in the tray. Choose **종료** (Quit) to stop the app and clean up routes. If a forced shutdown leaves stale names, check the marked lines in the system hosts file.
 - Settings, profiles, node keys and browser profiles live under `%LOCALAPPDATA%\Manticore` on Windows and `$XDG_CONFIG_HOME/Manticore` (normally `~/.config/Manticore`) on Linux. Keep this directory private. Unpaused profiles reconnect on launch. Removing a profile deletes its local node state. Browser data and the node record in the Tailscale admin console require separate cleanup.
+
+### Protecting node credentials
+
+On first launch after upgrading from 0.4.2 or earlier, Manticore encrypts each added profile's `nodes/<profile>/tailscaled.state`, including paused profiles. It verifies the encrypted data before replacing the original file. Older builds cannot read the new format. Backups made before the upgrade may still contain unencrypted private keys.
+
+- **Windows** uses current-user DPAPI. The profile directory and state file grant access to your Windows account and SYSTEM.
+- **Linux** uses AES-256-GCM with a separate random key for each profile in the desktop Secret Service. The DEB installs `libsecret-tools` and recommends GNOME Keyring. For automatic startup, configure your desktop to unlock the keyring at sign-in. Removing a profile also requests deletion of its keyring entries.
+
+If protection fails, Manticore stops that profile and leaves existing state in place, which can still be plaintext if migration failed. Check file permissions and unlock the original account or keyring. Choose **다시 연결** (Reconnect) to retry. Losing the key may require removing the profile and signing in again.
+
+This protection covers the added nodes' state at rest. Profile labels, ports, route names, settings and browser data are separate. Programs running as your signed-in user may still access credentials. The official Tailscale client manages its own credentials.
 
 ## Build from source
 

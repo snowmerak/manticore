@@ -39,8 +39,8 @@ Maintainer: snowmerak <snowmerak@users.noreply.github.com>
 Section: net
 Priority: optional
 Homepage: https://github.com/snowmerak/manticore
-Depends: libc6, libgtk-4-1, libwebkitgtk-6.0-4, ca-certificates, iproute2, pkexec, xdg-utils
-Recommends: openssh-client, x-terminal-emulator
+Depends: libc6, libgtk-4-1, libwebkitgtk-6.0-4, libsecret-tools, default-dbus-session-bus | dbus-session-bus, ca-certificates, iproute2, pkexec, xdg-utils
+Recommends: gnome-keyring, openssh-client, x-terminal-emulator
 Suggests: chromium
 Description: Desktop client for multiple Tailscale networks
  Manage independent tsnet profiles and route TCP connections to peers

@@ -73,6 +73,29 @@ func TestRejectUnsafeID(t *testing.T) {
 	}
 }
 
+func TestStateFailureBlocksNode(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		m := &Manager{dir: t.TempDir(), nodes: map[string]*node{}}
+		p := Profile{ID: strings.Repeat("a", 26), Paused: paused}
+		dir := filepath.Join(m.dir, "nodes", p.ID)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "tailscaled.state")
+		if err := os.WriteFile(path, []byte("damaged"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		m.start(p)
+		n := m.nodes[p.ID]
+		if n == nil || n.problem == "" || n.client != nil || n.srv != nil || n.listener != nil {
+			t.Fatal("state failure must block node startup and surface an error")
+		}
+		if raw, err := os.ReadFile(path); err != nil || string(raw) != "damaged" {
+			t.Fatal("original state was lost")
+		}
+	}
+}
+
 func TestDestination(t *testing.T) {
 	devices := []Device{{Name: "dev", DNS: "dev.one.ts.net", IP: "100.70.20.1"}, {Name: "dev", DNS: "dev.two.ts.net", IP: "100.70.20.2"}}
 	for _, target := range []string{"dev:80", "example.com:443", "127.0.0.1:22", "100.70.20.3:22", "broken"} {

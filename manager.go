@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/snowmerak/manticore/internal/nodestate"
 	"github.com/snowmerak/manticore/internal/routing"
 	"tailscale.com/client/local"
 	"tailscale.com/ipn/ipnstate"
@@ -107,9 +108,7 @@ func (m *Manager) load() error {
 		}
 	}
 	for _, p := range m.profiles {
-		if !p.Paused {
-			m.start(p)
-		}
+		m.start(p)
 	}
 	m.startWatch()
 	return nil
@@ -159,14 +158,30 @@ func (m *Manager) Add(label string, port int) (string, error) {
 }
 
 func (m *Manager) start(p Profile) {
+	dir := filepath.Join(m.dir, "nodes", p.ID)
+	if p.Paused {
+		if err := nodestate.Migrate(dir, p.ID); err != nil {
+			m.nodes[p.ID] = &node{problem: stateProblem()}
+		}
+		return
+	}
 	n := &node{}
 	m.nodes[p.ID] = n
 	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: p.Port})
 	if err != nil {
 		n.problem = fmt.Sprintf("포트 %d을 사용할 수 없습니다. 다른 앱에서 사용 중인지 확인하세요.", p.Port)
+		if err := nodestate.Migrate(dir, p.ID); err != nil {
+			n.problem += " " + stateProblem()
+		}
 		return
 	}
-	n.srv = &tsnet.Server{Dir: filepath.Join(m.dir, "nodes", p.ID), Hostname: "manticore-" + p.ID[:6], UserLogf: func(string, ...any) {}}
+	store, err := nodestate.Open(dir, p.ID)
+	if err != nil {
+		_ = ln.Close()
+		n.problem = stateProblem()
+		return
+	}
+	n.srv = &tsnet.Server{Dir: dir, Store: store, Hostname: "manticore-" + p.ID[:6], UserLogf: func(string, ...any) {}}
 	n.client, err = n.srv.LocalClient()
 	if err != nil {
 		_ = ln.Close()
@@ -177,6 +192,14 @@ func (m *Manager) start(p Profile) {
 	n.listener = ln
 	n.stop = cancel
 	go serveProxy(ctx, ln, n.client, n.srv.Dial)
+}
+
+func stateProblem() string {
+	hint := "Windows 로그인 계정과 파일 권한을"
+	if runtime.GOOS == "linux" {
+		hint = "키링 잠금 해제와 libsecret-tools 설치 여부를"
+	}
+	return "인증 정보 보호에 실패했습니다. 기존 파일은 암호화되지 않았을 수 있습니다. " + hint + " 확인한 뒤 다시 연결해 주세요."
 }
 
 func (n *node) close() {
@@ -219,7 +242,7 @@ func (m *Manager) Change(id, action string) error {
 	}
 	err := m.syncRoutes(false)
 	if action == "remove" && validID.MatchString(id) {
-		return errors.Join(err, os.RemoveAll(filepath.Join(m.dir, "nodes", id)))
+		return errors.Join(err, nodestate.Remove(filepath.Join(m.dir, "nodes", id), id))
 	}
 	return err
 }
@@ -306,6 +329,9 @@ func (m *Manager) networks() []Network {
 			view := Network{Profile: p, State: "Stopped"}
 			defer func() { result[i] = view }()
 			if p.Paused {
+				if n := m.nodes[p.ID]; n != nil {
+					view.Problem = n.problem
+				}
 				return
 			}
 			c := &m.system
