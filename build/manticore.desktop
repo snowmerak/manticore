@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Manticore
+Comment=Connect to devices across multiple tailnets
+Exec=/usr/bin/manticore
+Icon=manticore
+Terminal=false
+Categories=Network;Utility;
+StartupNotify=true

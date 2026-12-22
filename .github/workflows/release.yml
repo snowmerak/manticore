@@ -1,0 +1,123 @@
+name: Release installers
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Test build version (no release upload)'
+        required: true
+        type: string
+        default: 'v0.0.0-dev'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Package ${{ matrix.os }} / ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows, arch: amd64, runner: windows-2025 }
+          - { os: windows, arch: arm64, runner: windows-2025 }
+          - { os: linux, arch: amd64, runner: ubuntu-24.04 }
+          - { os: linux, arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ github.event.release.tag_name || inputs.version }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check version
+        shell: bash
+        run: |
+          if [[ ! $VERSION =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "Expected a tag such as v1.2.3 or v1.2.3-rc.1" >&2
+            exit 1
+          fi
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Windows build tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (!(Get-Command makensis.exe -ErrorAction SilentlyContinue) -and
+              !(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'NSIS installation failed' }
+          }
+          go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0
+      - name: Test and package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          .\build.ps1 -Installer -Version $env:VERSION -Architecture $env:ARCH
+          $setup = Get-Item "bin/*-windows-$env:ARCH-setup.exe"
+          7z t $setup.FullName
+
+      - name: Test and package Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 libwebkitgtk-6.0-4 desktop-file-utils
+          desktop-file-validate build/manticore.desktop
+          npm --prefix frontend ci
+          npm --prefix frontend run check
+          npm --prefix frontend run build
+          go test -tags purego ./...
+          mkdir -p bin
+          go build -trimpath -tags production,purego -ldflags "-s -w -X main.version=v${VERSION#v}" -o bin/manticore .
+          test "$(bin/manticore --version)" = "v${VERSION#v}"
+          bash build/package-linux.sh "$VERSION" "$ARCH" bin/manticore
+      - uses: actions/upload-artifact@v6
+        with:
+          name: installer-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            bin/*-setup.exe
+            bin/*.deb
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: installer-*
+          merge-multiple: true
+          path: installers
+      - name: Attach verified packages to the published release
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=${TAG#v}
+          packages=()
+          for arch in amd64 arm64; do
+            packages+=("Manticore-$version-windows-$arch-setup.exe")
+            packages+=("manticore_${version}_linux_${arch}.deb")
+          done
+          for file in "${packages[@]}"; do test -s "$file"; done
+          sha256sum "${packages[@]}" > SHA256SUMS
+          gh release upload "$TAG" "${packages[@]}" SHA256SUMS --repo "$GITHUB_REPOSITORY"

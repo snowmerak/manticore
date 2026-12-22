@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Manticore</title>
+    <script>
+      window.addEventListener('error', (event) => {
+        const el = document.getElementById('startup')
+        if (el) el.textContent = event.message || '프런트엔드를 불러올 수 없습니다.'
+      })
+    </script>
+  </head>
+  <body style="margin: 0">
+    <div id="startup" style="background: white; color: black">Manticore 실행 중…</div>
+    <div id="app"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
